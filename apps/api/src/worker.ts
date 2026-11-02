@@ -7,7 +7,7 @@ import { closeTransports } from './lib/mailer';
 import { EMAIL_QUEUE, INDEX_QUEUE, closeQueues, type IndexJobData, type SendJobData } from './queues';
 import { processSendEmail } from './worker/sendEmail.processor';
 import { processIndexEmail } from './worker/indexEmail.processor';
-import { reconcile } from './scheduler/reconciler';
+import { markInterrupted, reconcile } from './scheduler/reconciler';
 import { ensureIndex } from './modules/search/search.service';
 
 async function main() {
@@ -23,7 +23,12 @@ async function main() {
     concurrency: 5,
   });
 
-  sendWorker.on('failed', (job, err) => logger.warn({ jobId: job?.id, err: err.message }, 'send job failed'));
+  sendWorker.on('failed', (job, err) => {
+    logger.warn({ jobId: job?.id, err: err.message }, 'send job failed');
+    if (job?.id && /stalled/i.test(err.message)) void markInterrupted(job.id).catch(() => undefined);
+  });
+  // A worker that died mid-send leaves its job stalled; another worker detects it and fires this.
+  sendWorker.on('stalled', (jobId) => void markInterrupted(jobId).catch((err) => logger.warn({ err: err.message }, 'could not mark interrupted send')));
   indexWorker.on('failed', (job, err) => logger.warn({ jobId: job?.id, err: err.message }, 'index job failed'));
   sendWorker.on('error', (err) => logger.error({ err: err.message }, 'send worker error'));
 

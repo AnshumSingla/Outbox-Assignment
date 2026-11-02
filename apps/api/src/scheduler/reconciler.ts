@@ -1,9 +1,26 @@
 import { prisma } from '../lib/prisma';
 import { logger } from '../lib/logger';
-import { enqueueSends } from '../queues';
+import { enqueueIndex, enqueueSends } from '../queues';
 
 /** A row stuck in SENDING longer than this was interrupted mid-send (process killed). */
 export const STALE_SENDING_MS = 2 * 60_000;
+
+export const INTERRUPTED_MESSAGE = 'Interrupted while sending. Delivery unknown, not retried to avoid a duplicate.';
+
+/**
+ * A worker died mid-send (BullMQ reports the job as stalled). We cannot know whether SMTP accepted the
+ * message, so the row is marked FAILED instead of being re-sent. Event driven: no polling involved.
+ */
+export async function markInterrupted(emailId: string): Promise<void> {
+  const result = await prisma.email.updateMany({
+    where: { id: emailId, status: 'SENDING' },
+    data: { status: 'FAILED', lastError: INTERRUPTED_MESSAGE, sentAt: new Date() },
+  });
+  if (result.count > 0) {
+    await enqueueIndex([emailId]);
+    logger.warn({ emailId }, 'send was interrupted by a worker crash, marked FAILED (not retried to avoid a duplicate)');
+  }
+}
 
 /**
  * Runs once when a worker boots. Not a timer, so it is not a cron job.
@@ -19,7 +36,7 @@ export async function reconcile(): Promise<{ interrupted: number; requeued: numb
     where: { status: 'SENDING', updatedAt: { lt: new Date(Date.now() - STALE_SENDING_MS) } },
     data: {
       status: 'FAILED',
-      lastError: 'Interrupted while sending. Delivery unknown, not retried to avoid a duplicate.',
+      lastError: INTERRUPTED_MESSAGE,
       sentAt: new Date(),
     },
   });
