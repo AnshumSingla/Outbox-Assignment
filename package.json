@@ -19,6 +19,7 @@
     "dev:web": "npm run dev -w @reachinbox/web",
     "db:migrate": "npm run db:migrate -w @reachinbox/api",
     "db:seed": "npm run db:seed -w @reachinbox/api",
+    "stress": "npm run stress -w @reachinbox/api",
     "reindex": "npm run reindex -w @reachinbox/api",
     "reset:demo": "npm run reset:demo -w @reachinbox/api",
     "demo:ratelimit": "npm run demo:ratelimit -w @reachinbox/api --",
