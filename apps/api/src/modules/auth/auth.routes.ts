@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { Router, type Request } from 'express';
-import bcrypt from 'bcryptjs';
+import { compare, hash } from '@node-rs/bcrypt'; // native, runs off the event loop
 import type { User, SlackIntegration } from '@prisma/client';
 import { loginSchema, signupSchema, type UserDto } from '@reachinbox/shared';
 import { env } from '../../config/env';
@@ -44,7 +44,7 @@ authRouter.post('/signup', async (req, res) => {
     throw conflict('An account with this email already exists. Log in instead.');
   }
   const user = await prisma.user.create({
-    data: { email: input.email, name: input.name, passwordHash: await bcrypt.hash(input.password, 10) },
+    data: { email: input.email, name: input.name, passwordHash: await hash(input.password, { cost: 10 }) },
   });
   await startSession(req, user.id);
   res.status(201).json(await userDto(user.id));
@@ -53,7 +53,7 @@ authRouter.post('/signup', async (req, res) => {
 authRouter.post('/login', async (req, res) => {
   const input = loginSchema.parse(req.body);
   const user = await prisma.user.findUnique({ where: { email: input.email } });
-  const ok = !!user?.passwordHash && (await bcrypt.compare(input.password, user.passwordHash));
+  const ok = !!user?.passwordHash && (await compare(input.password, user.passwordHash));
   if (!user || !ok) throw unauthorized('Wrong email or password');
   await startSession(req, user.id);
   res.json(await userDto(user.id));
