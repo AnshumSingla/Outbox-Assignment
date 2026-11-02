@@ -1,0 +1,26 @@
+{
+  "name": "reachinbox-email-scheduler",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Email job scheduler: Express + BullMQ + Redis + Postgres + Elasticsearch, React dashboard",
+  "type": "module",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "infra:up": "docker compose up -d",
+    "infra:down": "docker compose down",
+    "dev:api": "npm run dev -w @reachinbox/api",
+    "dev:worker": "npm run dev:worker -w @reachinbox/api",
+    "dev:web": "npm run dev -w @reachinbox/web",
+    "db:migrate": "npm run db:migrate -w @reachinbox/api",
+    "db:seed": "npm run db:seed -w @reachinbox/api",
+    "reindex": "npm run reindex -w @reachinbox/api",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "test": "npm run test --workspaces --if-present"
+  }
+}
