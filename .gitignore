@@ -11,3 +11,6 @@ apps/api/uploads/
 client_secret*.json
 *.zip
 .vite/
+
+# local tooling
+.claude/
