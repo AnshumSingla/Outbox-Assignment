@@ -1,0 +1,115 @@
+import { DelayedError, type Job } from 'bullmq';
+import { hourWindowKey } from '@reachinbox/shared';
+import { env } from '../config/env';
+import { prisma } from '../lib/prisma';
+import { redis } from '../lib/redis';
+import { logger } from '../lib/logger';
+import { previewUrlOf, transportFor } from '../lib/mailer';
+import { enqueueIndex, type SendJobData } from '../queues';
+import { acquireSendSlot, deferToNextWindow } from '../scheduler/rateLimiter';
+import { notifyRateLimit } from '../modules/slack/notifier';
+
+export type SendOutcome = { sent: true; messageId: string } | { skipped: string };
+
+/**
+ * Order of operations matters here, every step is a guard against a duplicate or a lost email:
+ *
+ *  1. status != SCHEDULED  -> nothing to do (already sent, cancelled, or a redelivered job)
+ *  2. Redis gate           -> min delay between sends + hourly limits, atomic across all workers
+ *  3. DB claim             -> UPDATE ... WHERE status='SCHEDULED'; only one worker can win
+ *  4. SMTP send, then record the result
+ */
+export async function processSendEmail(job: Job<SendJobData>, token?: string): Promise<SendOutcome> {
+  const { emailId } = job.data;
+
+  const email = await prisma.email.findUnique({
+    where: { id: emailId },
+    include: { campaign: { include: { attachments: true } }, sender: true },
+  });
+  if (!email) return { skipped: 'email row no longer exists' };
+  if (email.status !== 'SCHEDULED') return { skipped: `status is ${email.status}` };
+
+  const now = new Date();
+  const gate = await acquireSendSlot(redis, {
+    senderId: email.senderId,
+    campaignId: email.campaignId,
+    minIntervalMs: env.MIN_SEND_INTERVAL_MS,
+    senderLimit: env.MAX_EMAILS_PER_HOUR_PER_SENDER,
+    campaignLimit: email.campaign.hourlyLimit,
+    now,
+  });
+
+  if (gate.kind === 'throttled') {
+    // Too soon after this sender's previous email. Jitter avoids a thundering herd when several
+    // jobs for one sender are all due at the same instant.
+    const wait = gate.retryInMs + Math.floor(Math.random() * env.MIN_SEND_INTERVAL_MS);
+    await job.moveToDelayed(Date.now() + wait, token);
+    throw new DelayedError();
+  }
+
+  if (gate.kind === 'limited') {
+    const limit = gate.scope === 'sender' ? env.MAX_EMAILS_PER_HOUR_PER_SENDER : email.campaign.hourlyLimit;
+    const targetId = gate.scope === 'sender' ? email.senderId : email.campaignId;
+    const runAt = await deferToNextWindow(redis, {
+      scope: gate.scope,
+      targetId,
+      limit,
+      minIntervalMs: Math.max(env.MIN_SEND_INTERVAL_MS, 1),
+      now,
+    });
+    await prisma.email.update({ where: { id: email.id }, data: { scheduledAt: runAt, deferrals: { increment: 1 } } });
+    await job.moveToDelayed(runAt.getTime(), token);
+    await enqueueIndex([email.id]);
+    logger.info({ emailId, scope: gate.scope, runAt }, 'hourly limit reached, email deferred');
+
+    await notifyRateLimit({
+      userId: email.userId,
+      senderId: email.senderId,
+      senderEmail: email.sender.email,
+      scope: gate.scope,
+      limit,
+      window: hourWindowKey(now),
+      campaignSubject: email.campaign.subject,
+      resumesAt: runAt,
+    });
+    throw new DelayedError();
+  }
+
+  const claim = await prisma.email.updateMany({
+    where: { id: email.id, status: 'SCHEDULED' },
+    data: { status: 'SENDING', attempts: { increment: 1 } },
+  });
+  if (claim.count === 0) return { skipped: 'claimed by another worker' };
+
+  try {
+    const info = await transportFor(email.sender).sendMail({
+      from: { name: email.sender.name, address: email.sender.email },
+      to: email.toEmail,
+      subject: email.campaign.subject,
+      html: email.campaign.bodyHtml,
+      text: email.campaign.bodyText,
+      messageId: `<${email.id}@reachinbox.local>`,
+      attachments: email.campaign.attachments.map((a) => ({ filename: a.filename, path: a.storagePath, contentType: a.mimeType })),
+    });
+
+    await prisma.email.update({
+      where: { id: email.id },
+      data: { status: 'SENT', sentAt: new Date(), messageId: info.messageId ?? null, previewUrl: previewUrlOf(info), lastError: null },
+    });
+    await enqueueIndex([email.id]);
+    logger.info({ emailId, to: email.toEmail, from: email.sender.email }, 'email sent');
+    return { sent: true, messageId: info.messageId };
+  } catch (err) {
+    const message = (err as Error).message.slice(0, 500);
+    const isLastAttempt = job.attemptsMade + 1 >= (job.opts.attempts ?? 1);
+    await prisma.email.update({
+      where: { id: email.id },
+      data: isLastAttempt
+        ? { status: 'FAILED', lastError: message, sentAt: new Date() }
+        : { status: 'SCHEDULED', lastError: message },
+    });
+    await enqueueIndex([email.id]);
+    logger.warn({ emailId, err: message, isLastAttempt }, 'send failed');
+    throw err; // BullMQ applies the retry/backoff policy and shows the failure in Bull Board
+  }
+}
