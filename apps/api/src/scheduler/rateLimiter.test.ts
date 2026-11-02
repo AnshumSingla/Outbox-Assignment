@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { createRedis } from '../lib/redis';
-import { acquireSendSlot, deferToNextWindow, keys } from './rateLimiter';
+import { acquireSendSlot, deferToNextWindow, keys, releaseSendSlot } from './rateLimiter';
 import { hourWindowKey } from '@reachinbox/shared';
 
 /** Integration tests: they run the real Lua script against the Redis from docker-compose. */
@@ -50,16 +50,33 @@ describe.skipIf(!reachable)('acquireSendSlot (Lua)', () => {
     expect(results.find((r) => r.kind === 'limited')).toMatchObject({ scope: 'campaign' });
   });
 
-  it('enforces the minimum delay between two sends of the same sender', async () => {
+  it('serialises sends per sender: one in flight at a time, then the minimum delay AFTER it finished', async () => {
     const { senderId, campaignId } = ids();
     trackFor({ senderId, campaignId });
     const base = { senderId, campaignId, minIntervalMs: 800, senderLimit: 50, campaignLimit: 50, now };
+
     expect(await acquireSendSlot(redis, base)).toEqual({ kind: 'ok' });
-    const second = await acquireSendSlot(redis, base);
-    expect(second.kind).toBe('throttled');
-    if (second.kind === 'throttled') expect(second.retryInMs).toBeLessThanOrEqual(800);
+    // still in flight: a second caller is told to come back almost immediately, and never gets in
+    const whileBusy = await Promise.all(Array.from({ length: 10 }, () => acquireSendSlot(redis, base)));
+    expect(whileBusy.every((r) => r.kind === 'throttled')).toBe(true);
+
+    // the send finished: now the cooldown counts from the FINISH time
+    await releaseSendSlot(redis, senderId, 800);
+    const cooling = await acquireSendSlot(redis, base);
+    expect(cooling.kind).toBe('throttled');
+    if (cooling.kind === 'throttled') expect(cooling.retryInMs).toBeGreaterThan(100);
+    expect(cooling.kind === 'throttled' && cooling.retryInMs <= 800).toBe(true);
     await new Promise((r) => setTimeout(r, 850));
     expect(await acquireSendSlot(redis, base)).toEqual({ kind: 'ok' });
+  });
+
+  it('releasing with no cooldown frees the sender at once (nothing was sent)', async () => {
+    const { senderId, campaignId } = ids();
+    trackFor({ senderId, campaignId });
+    const base = { senderId, campaignId, minIntervalMs: 5000, senderLimit: 50, campaignLimit: 50, now };
+    expect((await acquireSendSlot(redis, base)).kind).toBe('ok');
+    await releaseSendSlot(redis, senderId, 0);
+    expect((await acquireSendSlot(redis, base)).kind).toBe('ok');
   });
 
   it('throttles senders independently of each other', async () => {

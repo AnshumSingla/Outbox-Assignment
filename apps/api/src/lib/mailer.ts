@@ -14,6 +14,10 @@ export function transportFor(sender: Sender): Transporter {
     auth: { user: sender.smtpUser, pass: sender.smtpPass },
     pool: true,
     maxConnections: 2,
+    // keep a hung SMTP server from holding the sender slot past its 30 s lease
+    connectionTimeout: 10_000,
+    greetingTimeout: 10_000,
+    socketTimeout: 20_000,
   });
   transports.set(sender.id, transport);
   return transport;

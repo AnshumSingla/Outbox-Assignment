@@ -3,6 +3,9 @@ import { hourWindowKey, nextHourStart } from '@reachinbox/shared';
 
 const HOUR_MS = 3_600_000;
 
+/** How long a send may hold its sender's slot before the lease expires (covers a crashed worker). */
+export const SEND_LEASE_MS = 30_000;
+
 /**
  * One atomic step that answers "may this sender send right now?".
  * Running it as a Lua script means N workers (or N parallel jobs in one worker) can never both
@@ -11,7 +14,7 @@ const HOUR_MS = 3_600_000;
  * KEYS[1] throttle key    (per sender, PX = MIN_SEND_INTERVAL_MS)
  * KEYS[2] sender hour counter
  * KEYS[3] campaign hour counter
- * ARGV    minIntervalMs, senderLimit, campaignLimit, counterTtlSeconds
+ * ARGV    minIntervalMs, senderLimit, campaignLimit, counterTtlSeconds, leaseMs
  *
  * Returns {0}                  -> OK, counters incremented and throttle armed
  *         {1, retryInMs}       -> too soon after the previous send of this sender
@@ -27,8 +30,11 @@ if senderCount >= tonumber(ARGV[2]) then return {2, 1} end
 local campaignCount = tonumber(redis.call('GET', KEYS[3]) or '0')
 if campaignCount >= tonumber(ARGV[3]) then return {2, 2} end
 local pttl = redis.call('PTTL', KEYS[1])
-if pttl > 0 then return {1, pttl} end
-if tonumber(ARGV[1]) > 0 then redis.call('SET', KEYS[1], '1', 'PX', ARGV[1]) end
+if pttl > 0 then
+  if redis.call('GET', KEYS[1]) == 'busy' then return {1, 100} end
+  return {1, pttl}
+end
+if tonumber(ARGV[1]) > 0 then redis.call('SET', KEYS[1], 'busy', 'PX', tonumber(ARGV[1]) + tonumber(ARGV[5])) end
 redis.call('INCR', KEYS[2])
 redis.call('EXPIRE', KEYS[2], ARGV[4])
 redis.call('INCR', KEYS[3])
@@ -70,11 +76,24 @@ export async function acquireSendSlot(redis: Redis, p: AcquireParams): Promise<S
     p.senderLimit,
     p.campaignLimit,
     2 * 3600,
+    SEND_LEASE_MS,
   )) as [number, number];
 
   if (res[0] === 0) return { kind: 'ok' };
   if (res[0] === 1) return { kind: 'throttled', retryInMs: Math.max(res[1], 1) };
   return { kind: 'limited', scope: res[1] === 1 ? 'sender' : 'campaign' };
+}
+
+/**
+ * Called when a send attempt ends (success, failure or skipped). It turns the in-flight lease into a
+ * cooldown of `cooldownMs`, so the next send from this sender starts at least that long after THIS one
+ * FINISHED. That is what makes the minimum delay hold for both start and completion times even when
+ * SMTP latency varies. Pass 0 when nothing was sent, to free the slot immediately.
+ */
+export async function releaseSendSlot(redis: Redis, senderId: string, cooldownMs: number): Promise<void> {
+  const key = keys.throttle(senderId);
+  if (cooldownMs > 0) await redis.set(key, 'cooldown', 'PX', cooldownMs);
+  else await redis.del(key);
 }
 
 /**
