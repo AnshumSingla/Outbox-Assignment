@@ -1,8 +1,9 @@
 import sanitizeHtml from 'sanitize-html';
 
-const ALIGN = [/^text-align:\s*(left|right|center|justify)$/i];
-const LINE_HEIGHT = [/^line-height:\s*[\d.]+$/i];
-const INDENT = [/^margin-left:\s*\d+(px|em)$/i];
+// sanitize-html matches these against the style VALUE only (not "property: value").
+const ALIGN = [/^(left|right|center|justify)$/i];
+const LINE_HEIGHT = [/^[\d.]+$/];
+const INDENT = [/^\d+(px|em)$/i];
 
 /** Emails are authored in a rich-text editor and rendered back in the dashboard, so strip anything active. */
 export function sanitizeBody(html: string): string {
@@ -20,7 +21,7 @@ export function htmlToText(html: string): string {
     allowedTags: [],
     allowedAttributes: {},
   })
-    .replace(/&nbsp;/g, ' ')
+    .replace(/&nbsp;| /g, ' ')
     .replace(/&amp;/g, '&')
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
