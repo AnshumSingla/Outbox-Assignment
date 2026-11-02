@@ -21,6 +21,7 @@
     "db:seed": "npm run db:seed -w @reachinbox/api",
     "reindex": "npm run reindex -w @reachinbox/api",
     "reset:demo": "npm run reset:demo -w @reachinbox/api",
+    "demo:ratelimit": "npm run demo:ratelimit -w @reachinbox/api --",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "test": "npm run test --workspaces --if-present"
   }

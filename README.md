@@ -99,6 +99,7 @@ Then in the dashboard open the account menu and click **Connect Slack**.
 npm test                 # unit + integration tests (needs docker compose up)
 npm run typecheck        # tsc for every workspace
 npm run reset:demo       # wipe queues, emails, campaigns, counters and the search index (keeps senders)
+npm run demo:ratelimit -- you@example.com   # two overlapping batches from one sender: overflow is deferred and Slack is alerted
 npm run reindex          # rebuild the Elasticsearch index from Postgres
 ```
 
@@ -227,7 +228,7 @@ Bull Board at **http://localhost:4000/admin/queues** (behind login; also linked 
 1. `npm run reset:demo`, then log in. Compose an email to 5 addresses with a start time 1 minute out.
 2. Show **Scheduled** (times, "Sending" status) and the Bull Board delayed jobs.
 3. **Restart scenario**: stop the API and the worker (Ctrl+C), start them again before the send time. The emails still go out at the right time and appear once in **Sent**.
-4. **Rate limit / load**: set `MAX_EMAILS_PER_HOUR_PER_SENDER=5`, restart the API and worker, schedule two batches from the same sender at the same time. Five go out, five reappear in **Scheduled** at the top of the next hour, and the Slack message arrives.
+4. **Rate limit / load**: set `MAX_EMAILS_PER_HOUR_PER_SENDER=5`, restart the API and worker, connect Slack, then run `npm run demo:ratelimit -- you@example.com` (or schedule two batches from the same sender by hand). Five go out, five reappear in **Scheduled** at the top of the next hour, and the Slack message arrives.
 5. Search a recipient in the search bar.
 
 ---

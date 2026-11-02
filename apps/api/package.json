@@ -14,6 +14,7 @@
     "db:seed": "tsx prisma/seed.ts",
     "reindex": "tsx src/scripts/reindex.ts",
     "reset:demo": "tsx src/scripts/resetDemo.ts",
+    "demo:ratelimit": "tsx src/scripts/demoRateLimit.ts",
     "typecheck": "tsc -p tsconfig.json",
     "test": "vitest run"
   },
