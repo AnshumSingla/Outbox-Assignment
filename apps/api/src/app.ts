@@ -10,6 +10,7 @@ import { errorHandler, notFound } from './lib/errors';
 import { emailQueue, indexQueue } from './queues';
 import { authRouter } from './modules/auth/auth.routes';
 import { requireAuthPage } from './modules/auth/auth.middleware';
+import { configRouter } from './modules/config/config.routes';
 import { sendersRouter } from './modules/senders/senders.routes';
 import { campaignsRouter } from './modules/campaigns/campaigns.routes';
 import { attachmentsRouter, emailsRouter } from './modules/emails/emails.routes';
@@ -35,6 +36,7 @@ export function createApp() {
   app.get('/health', (_req, res) => res.json({ ok: true }));
 
   app.use('/api/auth', authRouter);
+  app.use('/api/config', configRouter);
   app.use('/api/senders', sendersRouter);
   app.use('/api/campaigns', campaignsRouter);
   app.use('/api/emails', emailsRouter);

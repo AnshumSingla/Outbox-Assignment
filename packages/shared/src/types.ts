@@ -67,6 +67,13 @@ export interface CreateCampaignResponse {
   lastAt: string;
 }
 
+export interface AppConfigDto {
+  maxEmailsPerHourPerSender: number;
+  minSendIntervalSeconds: number;
+  maxAttachmentMb: number;
+  maxAttachments: number;
+}
+
 export interface ApiErrorBody {
   error: { code: string; message: string; fields?: Record<string, string> };
 }
