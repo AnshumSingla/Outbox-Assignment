@@ -13,6 +13,7 @@
     "db:generate": "prisma generate",
     "db:seed": "tsx prisma/seed.ts",
     "reindex": "tsx src/scripts/reindex.ts",
+    "reset:demo": "tsx src/scripts/resetDemo.ts",
     "typecheck": "tsc -p tsconfig.json",
     "test": "vitest run"
   },
