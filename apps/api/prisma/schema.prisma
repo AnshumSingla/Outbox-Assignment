@@ -1,0 +1,111 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum EmailStatus {
+  SCHEDULED
+  SENDING
+  SENT
+  FAILED
+  CANCELLED
+}
+
+model User {
+  id           String            @id @default(cuid())
+  email        String            @unique
+  name         String
+  avatarUrl    String?
+  googleId     String?           @unique
+  passwordHash String? // null for Google-only accounts
+  createdAt    DateTime          @default(now())
+  campaigns    Campaign[]
+  emails       Email[]
+  slack        SlackIntegration?
+}
+
+/// Ethereal SMTP mailboxes created by the seed script. A shared pool every user can send from.
+model Sender {
+  id        String     @id @default(cuid())
+  name      String
+  email     String     @unique
+  smtpHost  String
+  smtpPort  Int
+  smtpSecure Boolean   @default(false)
+  smtpUser  String
+  smtpPass  String
+  campaigns Campaign[]
+  emails    Email[]
+}
+
+/// One "Compose -> Schedule" action: the shared content plus the pacing settings.
+model Campaign {
+  id          String       @id @default(cuid())
+  userId      String
+  senderId    String
+  subject     String
+  bodyHtml    String
+  bodyText    String
+  startAt     DateTime
+  delayMs     Int
+  hourlyLimit Int // already clamped to MAX_EMAILS_PER_HOUR_PER_SENDER
+  createdAt   DateTime     @default(now())
+  user        User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  sender      Sender       @relation(fields: [senderId], references: [id])
+  emails      Email[]
+  attachments Attachment[]
+
+  @@index([userId, createdAt])
+}
+
+/// One row per recipient. Its id is also the BullMQ jobId, which is what makes enqueueing idempotent.
+model Email {
+  id          String      @id @default(cuid())
+  campaignId  String
+  userId      String
+  senderId    String
+  toEmail     String
+  status      EmailStatus @default(SCHEDULED)
+  scheduledAt DateTime
+  sentAt      DateTime?
+  deferrals   Int         @default(0) // times pushed into a later hour window by the rate limiter
+  attempts    Int         @default(0)
+  lastError   String?
+  messageId   String?
+  previewUrl  String? // Ethereal "view message" link
+  starred     Boolean     @default(false)
+  archived    Boolean     @default(false)
+  trashed     Boolean     @default(false)
+  createdAt   DateTime    @default(now())
+  updatedAt   DateTime    @updatedAt
+  campaign    Campaign    @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  user        User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  sender      Sender      @relation(fields: [senderId], references: [id])
+
+  @@unique([campaignId, toEmail]) // no duplicate recipient inside one batch
+  @@index([userId, status, scheduledAt])
+  @@index([status, scheduledAt])
+}
+
+model Attachment {
+  id          String   @id @default(cuid())
+  campaignId  String
+  filename    String
+  mimeType    String
+  size        Int
+  storagePath String
+  campaign    Campaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+}
+
+model SlackIntegration {
+  userId     String   @id
+  teamName   String
+  channel    String
+  webhookUrl String // AES-GCM encrypted with APP_SECRET
+  createdAt  DateTime @default(now())
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
