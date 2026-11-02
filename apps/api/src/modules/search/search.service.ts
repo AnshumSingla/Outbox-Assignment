@@ -108,7 +108,7 @@ export async function searchEmailIds(p: SearchParams): Promise<{ ids: string[]; 
       bool: {
         filter,
         should: [
-          { multi_match: { query: q, fields: ['toEmail^3', 'subject^2', 'bodyText'], fuzziness: 'AUTO' } },
+          { multi_match: { query: q, fields: ['toEmail^3', 'subject^2', 'bodyText'], fuzziness: 'AUTO', operator: 'and' } },
           { wildcard: { 'toEmail.keyword': { value: `*${escapeWildcard(q.toLowerCase())}*` } } },
           { match_phrase_prefix: { subject: q } },
         ],
