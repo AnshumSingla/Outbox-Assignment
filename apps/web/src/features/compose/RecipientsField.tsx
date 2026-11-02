@@ -31,21 +31,34 @@ export function RecipientsField({ recipients, onChange, max, error }: Props) {
     onChange(merged);
   };
 
-  const commitDraft = () => {
-    const value = draft.trim().toLowerCase();
-    if (!value) return;
-    if (!EMAIL_REGEX.test(value)) {
-      toast.error(`"${value}" is not a valid email address.`, { id: 'bad-email' });
-      return;
+  /**
+   * Turns every complete token in `text` into a chip and returns what should stay in the input.
+   * `flush` treats the last token as complete too (Enter, Tab, blur). An invalid single token is
+   * kept in the input so it can be corrected instead of silently disappearing.
+   */
+  const commit = (text: string, flush: boolean): string => {
+    const tokens = text.split(/[\s,;]+/).filter(Boolean);
+    const endsWithSeparator = /[\s,;]$/.test(text);
+    const pending = flush || endsWithSeparator ? '' : (tokens.pop() ?? '');
+
+    const valid: string[] = [];
+    const invalid: string[] = [];
+    for (const token of tokens) (EMAIL_REGEX.test(token.toLowerCase()) ? valid : invalid).push(token.toLowerCase());
+
+    if (valid.length) add(valid);
+    if (invalid.length) {
+      toast.error(`${invalid[0]} is not a valid email address${invalid.length > 1 ? ` (and ${invalid.length - 1} more)` : ''}.`, { id: 'bad-email' });
+      if (flush && valid.length === 0 && invalid.length === 1) return invalid[0]!;
     }
-    add([value]);
-    setDraft('');
+    return pending;
   };
 
+  const onDraftChange = (value: string) => setDraft(/[\s,;]/.test(value) ? commit(value, false) : value);
+
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
-    if (['Enter', ',', ';', ' ', 'Tab'].includes(e.key) && draft.trim()) {
+    if ((e.key === 'Enter' || e.key === 'Tab') && draft.trim()) {
       e.preventDefault();
-      commitDraft();
+      setDraft(commit(draft, true));
     } else if (e.key === 'Backspace' && !draft && recipients.length) {
       onChange(recipients.slice(0, -1));
     }
@@ -92,10 +105,10 @@ export function RecipientsField({ recipients, onChange, max, error }: Props) {
           <input
             id="to"
             value={draft}
-            onChange={(e) => setDraft(e.target.value)}
+            onChange={(e) => onDraftChange(e.target.value)}
             onKeyDown={onKeyDown}
             onPaste={onPaste}
-            onBlur={commitDraft}
+            onBlur={() => draft.trim() && setDraft(commit(draft, true))}
             placeholder={recipients.length ? '' : 'recipient@example.com'}
             aria-invalid={!!error}
             className="h-8 min-w-40 flex-1 bg-transparent px-1 text-[13px] placeholder:text-neutral-400"
