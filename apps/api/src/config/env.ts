@@ -9,6 +9,7 @@ const schema = z.object({
   DATABASE_URL: z.string().min(1),
   REDIS_URL: z.string().min(1).default('redis://localhost:6379'),
   ELASTICSEARCH_URL: z.string().min(1).default('http://localhost:9200'),
+  ELASTICSEARCH_INDEX: z.string().min(1).default('emails'),
 
   API_PORT: positiveInt(4000),
   WEB_ORIGIN: z.string().url().default('http://localhost:5173'),
