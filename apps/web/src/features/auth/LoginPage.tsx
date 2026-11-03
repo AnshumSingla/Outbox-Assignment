@@ -13,6 +13,7 @@ const GOOGLE_ERRORS: Record<string, string> = {
   google_state: 'The sign-in session expired. Try again.',
   google_unverified: 'That Google account has no verified email address.',
   google_failed: 'Google sign-in failed. Try again.',
+  google_link_requires_login: 'An account with this email already exists. Log in with your email and password.',
 };
 
 function GoogleIcon() {

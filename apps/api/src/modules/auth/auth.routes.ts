@@ -7,6 +7,7 @@ import { env } from '../../config/env';
 import { prisma } from '../../lib/prisma';
 import { HttpError, conflict, unauthorized } from '../../lib/errors';
 import { logger } from '../../lib/logger';
+import { rateLimit } from '../../lib/rateLimit';
 import { requireAuth } from './auth.middleware';
 
 export const authRouter = Router();
@@ -19,6 +20,7 @@ export function toUserDto(user: User, slack: Pick<SlackIntegration, 'channel'> |
     avatarUrl: user.avatarUrl,
     slackConnected: !!slack,
     slackChannel: slack?.channel ?? null,
+    isAdmin: env.ADMIN_EMAILS.includes(user.email.toLowerCase()),
   };
 }
 
@@ -38,7 +40,10 @@ async function userDto(userId: string): Promise<UserDto> {
   return toUserDto(user, user.slack);
 }
 
-authRouter.post('/signup', async (req, res) => {
+/** Every attempt on these endpoints costs a password hash and is unauthenticated, so they are throttled per client IP. */
+const credentialLimiter = (name: string) => rateLimit({ name, limit: env.AUTH_RATE_LIMIT_PER_MINUTE, windowSeconds: 60 });
+
+authRouter.post('/signup', credentialLimiter('signup'), async (req, res) => {
   const input = signupSchema.parse(req.body);
   if (await prisma.user.findUnique({ where: { email: input.email } })) {
     throw conflict('An account with this email already exists. Log in instead.');
@@ -50,11 +55,15 @@ authRouter.post('/signup', async (req, res) => {
   res.status(201).json(await userDto(user.id));
 });
 
-authRouter.post('/login', async (req, res) => {
+// A hash to compare against when the email is unknown, so "no such user" costs the same time as "wrong password".
+let dummyHash: Promise<string> | undefined;
+const getDummyHash = () => (dummyHash ??= hash(randomBytes(16).toString('hex'), { cost: 10 }));
+
+authRouter.post('/login', credentialLimiter('login'), async (req, res) => {
   const input = loginSchema.parse(req.body);
   const user = await prisma.user.findUnique({ where: { email: input.email } });
-  const ok = !!user?.passwordHash && (await compare(input.password, user.passwordHash));
-  if (!user || !ok) throw unauthorized('Wrong email or password');
+  const ok = await compare(input.password, user?.passwordHash ?? (await getDummyHash()));
+  if (!user?.passwordHash || !ok) throw unauthorized('Wrong email or password');
   await startSession(req, user.id);
   res.json(await userDto(user.id));
 });
@@ -90,12 +99,44 @@ authRouter.get('/google', (req, res) => {
   req.session.save(() => res.redirect(`https://accounts.google.com/o/oauth2/v2/auth?${params}`));
 });
 
-interface GoogleProfile {
+export interface GoogleProfile {
   sub: string;
   email: string;
   email_verified?: boolean;
   name?: string;
   picture?: string;
+}
+
+export type GoogleSignIn = { ok: true; user: User } | { ok: false; reason: 'google_unverified' | 'google_link_requires_login' };
+
+/**
+ * Decides which local account a Google identity signs in to.
+ *
+ * Linking by email alone is an account pre-hijack: anyone can register somebody else's address with a
+ * password (sign-up does not verify email ownership), wait for the real owner to use Google, and keep a
+ * working password for the account the owner then uses. So a Google identity is NEVER attached to an
+ * account that already has a password or a different Google identity. That account's owner has to log in
+ * with the password instead.
+ */
+export async function resolveGoogleUser(profile: GoogleProfile): Promise<GoogleSignIn> {
+  // Google marks verified addresses explicitly; a missing flag is not proof.
+  if (!profile.email || profile.email_verified !== true) return { ok: false, reason: 'google_unverified' };
+  const email = profile.email.toLowerCase();
+
+  const existing = await prisma.user.findUnique({ where: { email } });
+  if (!existing) {
+    const user = await prisma.user.create({
+      data: { email, googleId: profile.sub, name: profile.name ?? email, avatarUrl: profile.picture ?? null },
+    });
+    return { ok: true, user };
+  }
+  if (existing.googleId !== profile.sub) return { ok: false, reason: 'google_link_requires_login' };
+
+  const user = await prisma.user.update({
+    where: { id: existing.id },
+    data: { avatarUrl: profile.picture ?? undefined, name: profile.name ?? undefined },
+  });
+  return { ok: true, user };
 }
 
 authRouter.get('/google/callback', async (req, res) => {
@@ -128,16 +169,9 @@ authRouter.get('/google/callback', async (req, res) => {
     });
     if (!profileRes.ok) throw new Error(`userinfo failed: ${profileRes.status}`);
     const profile = (await profileRes.json()) as GoogleProfile;
-    if (!profile.email || profile.email_verified === false) return fail('google_unverified');
-
-    const email = profile.email.toLowerCase();
-    // Known trade-off: a verified Google email is linked to an existing account with the same address.
-    const user = await prisma.user.upsert({
-      where: { email },
-      create: { email, googleId: profile.sub, name: profile.name ?? email, avatarUrl: profile.picture ?? null },
-      update: { googleId: profile.sub, avatarUrl: profile.picture ?? undefined, name: profile.name ?? undefined },
-    });
-    await startSession(req, user.id);
+    const outcome = await resolveGoogleUser(profile);
+    if (!outcome.ok) return fail(outcome.reason);
+    await startSession(req, outcome.user.id);
     res.redirect(`${env.WEB_ORIGIN}/scheduled`);
   } catch (err) {
     logger.error({ err: (err as Error).message }, 'google login failed');
