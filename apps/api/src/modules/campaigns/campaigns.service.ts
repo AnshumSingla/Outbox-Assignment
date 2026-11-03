@@ -3,7 +3,7 @@ import { Prisma } from '@prisma/client';
 import { planSlots, type CreateCampaignInput, type CreateCampaignResponse } from '@reachinbox/shared';
 import { env } from '../../config/env';
 import { prisma } from '../../lib/prisma';
-import { badRequest } from '../../lib/errors';
+import { HttpError, badRequest } from '../../lib/errors';
 import { htmlToText, sanitizeBody } from '../../lib/html';
 import { enqueueIndex, enqueueSends } from '../../queues';
 
@@ -47,6 +47,23 @@ export async function createCampaign(
   const bodyHtml = sanitizeBody(input.bodyHtml);
   const bodyText = htmlToText(bodyHtml);
   if (!bodyText) throw badRequest('The message body is empty', { bodyHtml: 'Write a message' });
+
+  // Per-user ceilings: one account must not be able to monopolise the shared sender pool, the queue or the disk.
+  const [pending, stored] = await Promise.all([
+    prisma.email.count({ where: { userId, status: { in: ['SCHEDULED', 'SENDING'] } } }),
+    prisma.attachment.aggregate({ where: { campaign: { userId } }, _sum: { size: true } }),
+  ]);
+  if (pending + recipients.length > env.MAX_PENDING_EMAILS_PER_USER) {
+    throw new HttpError(
+      429,
+      'TOO_MANY_PENDING',
+      `You already have ${pending} emails waiting and the limit is ${env.MAX_PENDING_EMAILS_PER_USER}. Wait for some to send or cancel them.`,
+    );
+  }
+  const uploadBytes = files.reduce((n, f) => n + f.size, 0);
+  if ((stored._sum.size ?? 0) + uploadBytes > env.MAX_UPLOAD_MB_PER_USER * 1024 * 1024) {
+    throw new HttpError(413, 'UPLOAD_QUOTA', `Attachment storage is limited to ${env.MAX_UPLOAD_MB_PER_USER} MB per account.`);
+  }
 
   const campaignId = randomUUID();
   const rows = recipients.map((toEmail, i) => ({

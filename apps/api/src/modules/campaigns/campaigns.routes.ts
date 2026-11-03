@@ -19,7 +19,7 @@ const upload = multer({
     },
     filename: (_req, file, cb) => cb(null, `${randomUUID()}${path.extname(file.originalname).slice(0, 12)}`),
   }),
-  limits: { fileSize: env.MAX_ATTACHMENT_MB * 1024 * 1024, files: 5 },
+  limits: { fileSize: env.MAX_ATTACHMENT_MB * 1024 * 1024, files: 5, fields: 4, parts: 12, fieldSize: 1024 * 1024, headerPairs: 50 },
 });
 
 export const campaignsRouter = Router();

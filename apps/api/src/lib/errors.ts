@@ -39,6 +39,12 @@ export const errorHandler: ErrorRequestHandler = (err, _req, res, _next) => {
     status = 400;
     const fields = zodFields(err);
     body = { error: { code: 'VALIDATION', message: Object.values(fields)[0] ?? 'Invalid request', fields } };
+  } else if (err?.type === 'entity.too.large') {
+    status = 413;
+    body = { error: { code: 'BODY_TOO_LARGE', message: 'The request is too large.' } };
+  } else if (err?.name === 'MulterError' && err.code !== 'LIMIT_FILE_SIZE') {
+    status = 400;
+    body = { error: { code: 'BAD_UPLOAD', message: 'The upload was rejected: too many files or fields, or an unexpected field.' } };
   } else if (err?.code === 'LIMIT_FILE_SIZE') {
     status = 413;
     body = { error: { code: 'FILE_TOO_LARGE', message: 'An attachment is larger than the allowed size' } };
