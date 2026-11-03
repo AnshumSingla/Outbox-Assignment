@@ -7,6 +7,8 @@ export interface UserDto {
   avatarUrl: string | null;
   slackConnected: boolean;
   slackChannel: string | null;
+  /** Operators listed in ADMIN_EMAILS can open the queue dashboard. */
+  isAdmin: boolean;
 }
 
 export interface SenderDto {

@@ -3,20 +3,43 @@ import { z } from 'zod';
 export const EMAIL_STATUSES = ['SCHEDULED', 'SENDING', 'SENT', 'FAILED', 'CANCELLED'] as const;
 export type EmailStatus = (typeof EMAIL_STATUSES)[number];
 
-export const EMAIL_REGEX = /^[^\s@<>()[\]\\,;:"]+@[^\s@<>()[\]\\,;:"]+\.[^\s@<>()[\]\\,;:"]{2,}$/;
+/** RFC 5321 maximum length of an address. */
+export const EMAIL_MAX_LENGTH = 254;
 
-export const emailAddress = z.string().trim().toLowerCase().regex(EMAIL_REGEX, 'Enter a valid email address');
+/**
+ * Domain labels exclude '.', so every character of the input can be matched in exactly one way and
+ * the engine never has to backtrack across label boundaries (a previous pattern whose classes both
+ * accepted '.' took quadratic time on a hostile input, which is a denial of service on a single
+ * threaded server). Labels must be non-empty and the final label at least two characters.
+ */
+export const EMAIL_REGEX = /^[^\s@<>()[\]\\,;:"]+@(?:[^\s@<>()[\]\\,;:".]+\.)+[^\s@<>()[\]\\,;:".]{2,}$/;
+
+/**
+ * The length is checked on the raw string BEFORE trim/lowercase/regex run. Zod evaluates every check of
+ * one string schema even after one failed, so the cap has to live in a separate stage (`pipe` stops
+ * when the first stage fails) or an oversized value would still reach the regex.
+ */
+export const emailAddress = z
+  .string()
+  .max(EMAIL_MAX_LENGTH + 64, 'Email address is too long')
+  .pipe(z.string().trim().toLowerCase().max(EMAIL_MAX_LENGTH, 'Email address is too long').regex(EMAIL_REGEX, 'Enter a valid email address'));
 
 /** Extracts unique, valid, lowercased addresses from free text (CSV, pasted list, one-per-line...). */
 export function extractEmails(text: string): string[] {
-  const found = text.match(/[^\s@<>()[\]\\,;:"']+@[^\s@<>()[\]\\,;:"']+\.[^\s@<>()[\]\\,;:"']{2,}/g) ?? [];
   const seen = new Set<string>();
-  for (const raw of found) {
-    const e = raw.toLowerCase();
+  // Tokenise first (linear), then test only short tokens: no regex ever scans the whole input.
+  for (const token of text.split(/[\s,;:"'<>()[\]\\]+/)) {
+    if (!token || token.length > EMAIL_MAX_LENGTH) continue;
+    const e = token.toLowerCase();
     if (EMAIL_REGEX.test(e)) seen.add(e);
   }
   return [...seen];
 }
+
+/** Query-string booleans: "true"/"1" are true, anything else ("false", "0", "") is false. z.coerce.boolean() would make "false" true. */
+const queryBoolean = z
+  .enum(['true', 'false', '1', '0'])
+  .transform((v) => v === 'true' || v === '1');
 
 // ---------- auth ----------
 export const signupSchema = z.object({
@@ -55,8 +78,8 @@ export const listEmailsQuerySchema = z.object({
   senderId: z.string().optional(),
   from: z.string().datetime({ offset: true }).optional(),
   to: z.string().datetime({ offset: true }).optional(),
-  starred: z.coerce.boolean().optional(),
-  archived: z.coerce.boolean().optional(),
+  starred: queryBoolean.optional(),
+  archived: queryBoolean.optional(),
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(1).max(100).default(25),
 });
