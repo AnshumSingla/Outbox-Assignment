@@ -80,6 +80,10 @@ Nothing to sign up for by hand. `npm run db:seed` calls `nodemailer.createTestAc
 | `MAX_EMAILS_PER_HOUR_PER_SENDER` | `50` | **Hourly limit per sender** |
 | `SENDER_COUNT` | `3` | Ethereal mailboxes created by the seed |
 | `MAX_ATTACHMENT_MB` | `5` | Per-file attachment limit |
+| `ADMIN_EMAILS` | empty | Comma separated emails allowed to open the queue dashboard. **Empty means nobody can** |
+| `MAX_PENDING_EMAILS_PER_USER` | `20000` | Emails one account may have waiting at once |
+| `MAX_UPLOAD_MB_PER_USER` | `200` | Total attachment storage per account |
+| `AUTH_RATE_LIMIT_PER_MINUTE` | `30` | Sign-up / login attempts per minute per client IP |
 
 Generate secrets with `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`.
 
@@ -188,7 +192,7 @@ Every state change enqueues a `search-index` job whose processor reads the **cur
 
 ### Queue visibility
 
-Bull Board at **http://localhost:4000/admin/queues** (behind login; also linked from the account menu) shows delayed, active, completed and failed counts and every job, live, for both queues.
+Bull Board at **http://localhost:4000/admin/queues** (operator-only: log in with an account whose email is in `ADMIN_EMAILS`; the link appears in the account menu for those accounts) shows delayed, active, completed and failed counts and every job, live, for both queues.
 
 ---
 
@@ -233,9 +237,13 @@ Bull Board at **http://localhost:4000/admin/queues** (behind login; also linked 
 
 ---
 
+## Security
+
+The project was reviewed with the Cloudflare security-audit skill and hardened afterwards; findings, fixes, regression tests and known gaps are in [docs/SECURITY-AUDIT.md](docs/SECURITY-AUDIT.md). Highlights: the queue dashboard is operator-only, Google sign-in cannot adopt a password account, sign-up/login are rate limited, per-account caps stop one user from monopolising the shared sender pool or the disk, and the worker enforces the persisted schedule itself.
+
 ## Tests
 
-`npm test` runs 37 tests. The integration tests use the real Redis, Postgres and Lua script from `docker-compose`:
+`npm test` runs 81 tests (56 API, 25 shared). The integration tests use the real Redis, Postgres and Lua script from `docker-compose`:
 
 - 100 parallel callers never exceed the hourly limit; throttle between sends; independent senders; a new clock hour resets the counter.
 - Deferred jobs are re-laid in order, `limit` per hour, with no duplicate slots under parallel callers.
@@ -253,7 +261,7 @@ Bull Board at **http://localhost:4000/admin/queues** (behind login; also linked 
 - The hourly counter is consumed when a send is attempted, so a failed attempt that is retried counts again (providers also count attempts).
 - **Senders are a shared pool** seeded once. Per-user mailbox ownership is out of scope.
 - **Attachments** are stored on the local disk shared by the API and worker. Swap in S3 behind `storagePath` for multiple hosts.
-- **Account linking:** a verified Google email is linked to an existing account with the same address. There is no email verification step for password sign-ups, which a production system should add.
-- **No rate limiting on the login endpoint** and no CSRF token (cookies are `SameSite=Lax`, JSON API). Both would be added before real use.
+- **Account linking:** a Google identity is never attached to an existing password account (the owner logs in with the password instead), because sign-up does not verify email ownership. Adding email verification would let both methods work for one address.
+- **No CSRF token** (cookies are `SameSite=Lax` and the API only accepts JSON or multipart). Login and sign-up are rate limited per IP.
 - Elasticsearch is eventually consistent (indexed through a queue). Listing without a search term reads Postgres directly, so it is never stale.
 - Dev setup runs TypeScript with `tsx`; there is no production Docker image.
