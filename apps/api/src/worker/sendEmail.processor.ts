@@ -11,6 +11,9 @@ import { notifyRateLimit } from '../modules/slack/notifier';
 
 export type SendOutcome = { sent: true; messageId: string } | { skipped: string };
 
+/** A job may fire this much before `scheduledAt` (timer granularity) without being re-delayed. */
+export const SCHEDULE_TOLERANCE_MS = 1000;
+
 /**
  * Order of operations matters here, every step is a guard against a duplicate or a lost email:
  *
@@ -25,6 +28,15 @@ export async function processSendEmail(job: Job<SendJobData>, token?: string): P
   const email = await loadEmail(emailId);
   if (!email) return { skipped: 'email row no longer exists' };
   if (email.status !== 'SCHEDULED') return { skipped: `status is ${email.status}` };
+
+  // The database row is the source of truth for WHEN to send, not the queue. Anything that makes a delayed
+  // job runnable early (a promoted or re-added job, clock skew, a restored Redis snapshot) must not send
+  // the email ahead of its schedule: put the job back to sleep until the persisted time.
+  if (email.scheduledAt.getTime() - Date.now() > SCHEDULE_TOLERANCE_MS) {
+    await job.moveToDelayed(email.scheduledAt.getTime(), token);
+    logger.warn({ emailId, scheduledAt: email.scheduledAt }, 'job ran before its scheduled time, re-delayed');
+    throw new DelayedError();
+  }
 
   const now = new Date();
   const gate = await acquireSendSlot(redis, {
@@ -109,11 +121,19 @@ async function sendAndRecord(job: Job<SendJobData>, email: EmailForSend): Promis
       attachments: email.campaign.attachments.map((a) => ({ filename: a.filename, path: a.storagePath, contentType: a.mimeType })),
     });
 
-    await prisma.email.update({
-      where: { id: email.id },
-      data: { status: 'SENT', sentAt: new Date(), messageId: info.messageId ?? null, previewUrl: previewUrlOf(info), lastError: null },
-    });
-    await enqueueIndex([email.id]);
+    // The message has been ACCEPTED by the SMTP server. From here nothing may turn this email back into
+    // SCHEDULED or throw, otherwise BullMQ would retry and the recipient would get a duplicate.
+    try {
+      await prisma.email.updateMany({
+        // never overwrite a state that was set while we were sending (for example CANCELLED)
+        where: { id: email.id, status: { in: ['SENDING', 'FAILED'] } },
+        data: { status: 'SENT', sentAt: new Date(), messageId: info.messageId ?? null, previewUrl: previewUrlOf(info), lastError: null },
+      });
+      await enqueueIndex([email.id]);
+    } catch (bookkeepingErr) {
+      // Row stays SENDING; the stalled/boot reconciliation marks it FAILED (delivery unknown) instead of re-sending.
+      logger.error({ emailId, err: (bookkeepingErr as Error).message }, 'delivered but could not record the result');
+    }
     logger.info({ emailId, to: email.toEmail, from: email.sender.email }, 'email sent');
     return { sent: true, messageId: info.messageId };
   } catch (err) {

@@ -8,8 +8,8 @@ import { DelayedError, type Job } from 'bullmq';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { nextHourStart } from '@reachinbox/shared';
 
-const { sendMail, notifyRateLimit } = vi.hoisted(() => ({ sendMail: vi.fn(), notifyRateLimit: vi.fn() }));
-vi.mock('../lib/mailer', () => ({ transportFor: () => ({ sendMail }), previewUrlOf: () => 'https://ethereal.email/message/test' }));
+const { sendMail, notifyRateLimit, previewUrlOf } = vi.hoisted(() => ({ sendMail: vi.fn(), notifyRateLimit: vi.fn(), previewUrlOf: vi.fn() }));
+vi.mock('../lib/mailer', () => ({ transportFor: () => ({ sendMail }), previewUrlOf }));
 vi.mock('../queues', () => ({ enqueueIndex: vi.fn().mockResolvedValue(undefined) }));
 vi.mock('../modules/slack/notifier', () => ({ notifyRateLimit }));
 
@@ -51,6 +51,7 @@ const track = <T extends { user: { id: string }; sender: { id: string } }>(s: T)
 beforeEach(() => {
   sendMail.mockReset().mockResolvedValue({ messageId: '<test@id>' });
   notifyRateLimit.mockReset();
+  previewUrlOf.mockReset().mockReturnValue('https://ethereal.email/message/test');
 });
 
 afterAll(async () => {
@@ -114,6 +115,47 @@ describe.skipIf(!reachable)('processSendEmail (Postgres + Redis, SMTP mocked)', 
     expect(row.scheduledAt.getTime()).toBeGreaterThanOrEqual(nextHour);
 
     expect(notifyRateLimit).toHaveBeenCalledWith(expect.objectContaining({ userId: user.id, senderId: sender.id, scope: 'sender', limit: 2 }));
+  });
+
+  it('never sends before the persisted scheduledAt, even if the job runs early (promoted or re-added job)', async () => {
+    const { emails } = track(await seed(1));
+    const id = emails[0]!.id;
+    const inOneHour = new Date(Date.now() + 3_600_000);
+    await prisma.email.update({ where: { id }, data: { scheduledAt: inOneHour } });
+
+    const job = fakeJob(id);
+    await expect(processSendEmail(job)).rejects.toBeInstanceOf(DelayedError);
+
+    expect(sendMail).not.toHaveBeenCalled();
+    expect(job.moveToDelayed).toHaveBeenCalledWith(inOneHour.getTime(), undefined);
+    expect((await prisma.email.findUniqueOrThrow({ where: { id } })).status).toBe('SCHEDULED'); // still alive, will fire on time
+  });
+
+  it('does not reset a delivered email to SCHEDULED when recording the result fails (that would trigger a duplicate send)', async () => {
+    const { emails } = track(await seed(1));
+    const id = emails[0]!.id;
+    // Recording the result runs right after SMTP accepted the message; make that step blow up.
+    previewUrlOf.mockImplementationOnce(() => {
+      throw new Error('recording the result failed');
+    });
+
+    const outcome = await processSendEmail(fakeJob(id)); // must resolve: BullMQ must not retry a delivered message
+
+    expect(outcome).toMatchObject({ sent: true });
+    expect(sendMail).toHaveBeenCalledTimes(1);
+    const row = await prisma.email.findUniqueOrThrow({ where: { id } });
+    expect(row.status).toBe('SENDING'); // never back to SCHEDULED; boot/stall reconciliation resolves it without re-sending
+  });
+
+  it('does not overwrite CANCELLED when a send that was already in flight finishes', async () => {
+    const { emails } = track(await seed(1));
+    const id = emails[0]!.id;
+    sendMail.mockImplementationOnce(async () => {
+      await prisma.email.update({ where: { id }, data: { status: 'CANCELLED' } }); // owner cancels mid-send
+      return { messageId: '<late@id>' };
+    });
+    await processSendEmail(fakeJob(id));
+    expect((await prisma.email.findUniqueOrThrow({ where: { id } })).status).toBe('CANCELLED');
   });
 
   it('keeps the email SCHEDULED for a retry after a transient SMTP failure, and marks FAILED on the last attempt', async () => {
