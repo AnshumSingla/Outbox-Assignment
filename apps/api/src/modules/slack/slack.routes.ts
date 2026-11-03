@@ -36,7 +36,10 @@ interface SlackAccessResponse {
 /** Step 2: Slack redirects here with a code; exchange it for the channel's webhook URL and store it. */
 slackRouter.get('/callback', async (req, res) => {
   const back = (result: 'connected' | 'error' | 'cancelled') => res.redirect(`${env.WEB_ORIGIN}/scheduled?slack=${result}`);
-  const { code, state, error } = req.query as Record<string, string | undefined>;
+  const str = (v: unknown) => (typeof v === 'string' ? v : undefined); // ?state=a&state=b arrives as an array
+  const code = str(req.query.code);
+  const state = str(req.query.state);
+  const error = str(req.query.error);
 
   const claims = verifyState<{ userId: string }>(state);
   if (!claims) return back('error');

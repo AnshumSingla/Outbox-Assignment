@@ -96,7 +96,7 @@ export function useEmails(params: Partial<ListEmailsQuery> & { tab: 'scheduled' 
   });
 }
 
-export const useEmail = (id: string) => useQuery({ queryKey: qk.email(id), queryFn: () => request<EmailDetail>(`/api/emails/${id}`) });
+export const useEmail = (id: string) => useQuery({ queryKey: qk.email(id), queryFn: () => request<EmailDetail>(`/api/emails/${encodeURIComponent(id)}`) });
 
 const refreshLists = (qc: QueryClient) => Promise.all([qc.invalidateQueries({ queryKey: ['emails'] }), qc.invalidateQueries({ queryKey: qk.counts })]);
 

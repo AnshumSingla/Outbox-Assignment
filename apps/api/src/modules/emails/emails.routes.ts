@@ -26,7 +26,7 @@ emailsRouter.get('/:id', async (req, res) => {
 
 emailsRouter.patch('/:id', async (req, res) => {
   const patch = patchEmailSchema.parse(req.body);
-  const result = await prisma.email.updateMany({ where: { id: req.params.id, userId: req.userId }, data: patch });
+  const result = await prisma.email.updateMany({ where: { id: req.params.id, userId: req.userId, trashed: false }, data: patch });
   if (result.count === 0) throw notFound('Email not found');
   await enqueueIndex([req.params.id]);
   res.json(await getEmail(req.userId, req.params.id));

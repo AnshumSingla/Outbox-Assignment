@@ -24,13 +24,20 @@ export function toListItem(e: EmailRow): EmailListItem {
   };
 }
 
+/** Raw nodemailer errors can contain the shared sender's SMTP host, ports or server file paths. Users see a safe summary. */
+function publicError(raw: string | null): string | null {
+  if (!raw) return null;
+  if (raw.startsWith('Interrupted')) return raw;
+  return 'The mail server could not deliver this message. The operator can see the technical details in the worker logs.';
+}
+
 export function toDetail(e: EmailRow): EmailDetail {
   return {
     ...toListItem(e),
     senderName: e.sender.name,
     bodyHtml: e.campaign.bodyHtml,
     attempts: e.attempts,
-    lastError: e.lastError,
+    lastError: publicError(e.lastError),
     messageId: e.messageId,
     previewUrl: e.previewUrl,
     attachments: (e.campaign.attachments ?? []).map((a) => ({
@@ -78,7 +85,7 @@ export async function listEmails(userId: string, q: ListEmailsQuery): Promise<Pa
         pageSize: q.pageSize,
       });
       // Hydrate from Postgres so the rows are always fresh, then keep Elasticsearch's relevance order.
-      const rows = await prisma.email.findMany({ where: { id: { in: ids }, userId }, include });
+      const rows = await prisma.email.findMany({ where: { id: { in: ids }, userId, trashed: false, archived: q.archived ?? false }, include });
       const byId = new Map(rows.map((r) => [r.id, r]));
       const items = ids.map((id) => byId.get(id)).filter((r): r is EmailRow => !!r).map(toListItem);
       return { items, total, page: q.page, pageSize: q.pageSize };
@@ -123,7 +130,7 @@ export async function countEmails(userId: string) {
 
 export async function getEmail(userId: string, id: string): Promise<EmailDetail | null> {
   const row = await prisma.email.findFirst({
-    where: { id, userId },
+    where: { id, userId, trashed: false },
     include: { campaign: { include: { attachments: true } }, sender: true },
   });
   return row ? toDetail(row) : null;

@@ -43,7 +43,7 @@ export function AppLayout() {
   useEffect(() => {
     const result = params.get('slack');
     if (!result) return;
-    const msg = SLACK_RESULT[result];
+    const msg = Object.hasOwn(SLACK_RESULT, result) ? SLACK_RESULT[result] : undefined; // not inherited keys like "constructor"
     if (msg) (msg.ok ? toast.success : toast.error)(msg.text, { id: 'slack-result' });
     qc.invalidateQueries({ queryKey: qk.me });
     params.delete('slack');
