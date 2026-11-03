@@ -64,9 +64,11 @@ export function UserMenu({ trigger, align = 'right' }: { trigger: (p: { open: bo
                 Connect Slack
               </MenuItem>
             )}
-            <MenuItem icon={<ExternalLink className="size-4" />} href="/admin/queues">
-              Queue dashboard
-            </MenuItem>
+            {user.isAdmin && (
+              <MenuItem icon={<ExternalLink className="size-4" />} href="/admin/queues">
+                Queue dashboard
+              </MenuItem>
+            )}
             <MenuItem
               icon={<LogOut className="size-4" />}
               onClick={() => {

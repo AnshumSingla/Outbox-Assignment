@@ -9,7 +9,7 @@ import { redis } from './lib/redis';
 import { errorHandler, notFound } from './lib/errors';
 import { emailQueue, indexQueue } from './queues';
 import { authRouter } from './modules/auth/auth.routes';
-import { requireAuthPage } from './modules/auth/auth.middleware';
+import { requireAdminPage } from './modules/auth/auth.middleware';
 import { configRouter } from './modules/config/config.routes';
 import { sendersRouter } from './modules/senders/senders.routes';
 import { campaignsRouter } from './modules/campaigns/campaigns.routes';
@@ -21,6 +21,16 @@ export function createApp() {
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
 
+  // Response headers that cost nothing: no MIME sniffing, no framing (clickjacking), no referrer leakage.
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    next();
+  });
+
+  // Credential endpoints only ever need a few hundred bytes; a small body cap keeps them cheap to reject.
+  app.use('/api/auth', express.json({ limit: '10kb' }));
   app.use(express.json({ limit: '1mb' }));
   app.use(
     session({
@@ -44,10 +54,11 @@ export function createApp() {
   app.use('/api/integrations/slack', slackRouter);
 
   // Live BullMQ dashboard (delayed / active / completed / failed counts, per job state).
+  // It can pause, empty and edit EVERY user's jobs, so it is operator-only (ADMIN_EMAILS), not just "logged in".
   const boardAdapter = new ExpressAdapter();
   boardAdapter.setBasePath('/admin/queues');
   createBullBoard({ queues: [new BullMQAdapter(emailQueue), new BullMQAdapter(indexQueue)], serverAdapter: boardAdapter });
-  app.use('/admin/queues', requireAuthPage, boardAdapter.getRouter());
+  app.use('/admin/queues', requireAdminPage, boardAdapter.getRouter());
 
   app.use('/api', (_req, _res, next) => next(notFound('Route not found')));
   app.use(errorHandler);

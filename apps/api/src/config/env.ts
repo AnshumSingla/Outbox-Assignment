@@ -30,6 +30,16 @@ const schema = z.object({
   MAX_EMAILS_PER_HOUR_PER_SENDER: positiveInt(50),
   SENDER_COUNT: positiveInt(3),
   MAX_ATTACHMENT_MB: positiveInt(5),
+  // Per-user ceilings so one account cannot exhaust the shared sender pool, queue or disk.
+  MAX_PENDING_EMAILS_PER_USER: positiveInt(20000),
+  MAX_UPLOAD_MB_PER_USER: positiveInt(200),
+  // Attempts per minute per client IP on sign-up and login.
+  AUTH_RATE_LIMIT_PER_MINUTE: positiveInt(30),
+  // Comma separated emails allowed to open /admin/queues. Empty means nobody (fail closed).
+  ADMIN_EMAILS: z
+    .string()
+    .default('')
+    .transform((s) => s.split(',').map((x) => x.trim().toLowerCase()).filter(Boolean)),
 });
 
 const parsed = schema.safeParse(process.env);
