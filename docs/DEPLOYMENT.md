@@ -125,9 +125,21 @@ Data lives in Docker volumes (`pgdata`, `redisdata`, `esdata`, `uploads`). `dc d
 | Login works but you are sent back to the login page | `PUBLIC_URL` does not match the address you open in the browser. |
 | Emails stay "Sending" or fail | The server blocks outbound SMTP to Ethereal (port 587). Check `dc logs worker`. |
 
-## 8. Why not Render, Railway or Fly
+## Using an Azure VM (works with the same commands)
 
-They can run the containers, but this app has three needs that fit badly:
+An Azure virtual machine is just a Linux server, so everything above applies unchanged.
+
+1. **Create a resource > Virtual machine.** Image: **Ubuntu Server 24.04 LTS**. Size: **Standard_B2s** (2 vCPU, 4 GiB). Authentication: SSH public key. Pick any region your subscription allows (student subscriptions limit the choices).
+2. **Inbound ports** in the wizard: tick **SSH (22), HTTP (80) and HTTPS (443)**. These are the only ones the app needs.
+3. After it is created, open the VM's public IP resource and make sure the assignment is **Static**, so the DNS record never goes stale.
+4. Add the DNS A record for `outbox` pointing at that IP, SSH in as the admin user, and continue with step 3 of the quick start (`sudo bash deploy/bootstrap.sh ...`).
+5. To save credit while you are not using it, **Stop** the VM in the portal (deallocated VMs are not billed for compute; the disk still costs a little). Start it again and run `docker compose ... up -d`; data on the disk is kept.
+
+Azure blocks outbound port 25, but this app only uses 587 (Ethereal), so sending is unaffected. With Azure for Students the credit is about $100, which covers roughly two to three months of a B2s.
+
+## 8. Why not Vercel, Render, Railway or Fly
+
+**Vercel** runs short-lived serverless functions only: it cannot keep the BullMQ worker running, and it offers no Redis, Postgres or Elasticsearch. It could serve the static React build, but you would still need a server for everything else, so there is no benefit. **Render, Railway and Fly** can run the containers, but this app has three needs that fit badly:
 
 1. **Shared disk.** The API writes attachments and the worker reads them. Separate services do not share a filesystem, so sending an email with an attachment would fail unless you add object storage (S3) first.
 2. **Redis persistence.** Scheduled emails are delayed jobs in Redis. The managed free Redis tiers usually do not persist reliably, which breaks the restart guarantee.
