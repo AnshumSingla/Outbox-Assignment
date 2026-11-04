@@ -227,16 +227,6 @@ Bull Board at **http://localhost:4000/admin/queues** (operator-only: log in with
 
 ---
 
-## Demo script (under 5 minutes)
-
-1. `npm run reset:demo`, then log in. Compose an email to 5 addresses with a start time 1 minute out.
-2. Show **Scheduled** (times, "Sending" status) and the Bull Board delayed jobs.
-3. **Restart scenario**: stop the API and the worker (Ctrl+C), start them again before the send time. The emails still go out at the right time and appear once in **Sent**.
-4. **Rate limit / load**: set `MAX_EMAILS_PER_HOUR_PER_SENDER=5`, restart the API and worker, connect Slack, then run `npm run demo:ratelimit -- you@example.com` (or schedule two batches from the same sender by hand). Five go out, five reappear in **Scheduled** at the top of the next hour, and the Slack message arrives.
-5. Search a recipient in the search bar.
-
----
-
 ## Security
 
 The project was reviewed with the Cloudflare security-audit skill and hardened afterwards; findings, fixes, regression tests and known gaps are in [docs/SECURITY-AUDIT.md](docs/SECURITY-AUDIT.md). Highlights: the queue dashboard is operator-only, Google sign-in cannot adopt a password account, sign-up/login are rate limited, per-account caps stop one user from monopolising the shared sender pool or the disk, and the worker enforces the persisted schedule itself.
