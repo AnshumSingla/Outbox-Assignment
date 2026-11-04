@@ -1,0 +1,131 @@
+# Production stack on ONE host:   docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --build
+# Only Caddy (80/443) is published. Postgres, Redis and Elasticsearch are reachable from the other
+# containers only, and Postgres/Redis require passwords.
+name: reachinbox
+
+x-app-env: &app-env
+  NODE_ENV: production
+  DATABASE_URL: postgresql://reachinbox:${POSTGRES_PASSWORD}@postgres:5432/reachinbox
+  REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379
+  ELASTICSEARCH_URL: http://elasticsearch:9200
+  API_PORT: "4000"
+  WEB_ORIGIN: ${PUBLIC_URL}
+  API_PUBLIC_URL: ${PUBLIC_URL}
+  GOOGLE_REDIRECT_URI: ${PUBLIC_URL}/api/auth/google/callback
+  SESSION_SECRET: ${SESSION_SECRET}
+  APP_SECRET: ${APP_SECRET}
+  GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+  GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+  SLACK_CLIENT_ID: ${SLACK_CLIENT_ID:-}
+  SLACK_CLIENT_SECRET: ${SLACK_CLIENT_SECRET:-}
+  ADMIN_EMAILS: ${ADMIN_EMAILS:-}
+  WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-5}
+  MIN_SEND_INTERVAL_MS: ${MIN_SEND_INTERVAL_MS:-2000}
+  MAX_EMAILS_PER_HOUR_PER_SENDER: ${MAX_EMAILS_PER_HOUR_PER_SENDER:-50}
+  SENDER_COUNT: ${SENDER_COUNT:-3}
+  MAX_ATTACHMENT_MB: ${MAX_ATTACHMENT_MB:-5}
+  MAX_PENDING_EMAILS_PER_USER: ${MAX_PENDING_EMAILS_PER_USER:-20000}
+  MAX_UPLOAD_MB_PER_USER: ${MAX_UPLOAD_MB_PER_USER:-200}
+  AUTH_RATE_LIMIT_PER_MINUTE: ${AUTH_RATE_LIMIT_PER_MINUTE:-30}
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: reachinbox
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: reachinbox
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U reachinbox"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    # AOF persistence keeps scheduled (delayed) jobs across a Redis restart.
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec", "--maxmemory-policy", "noeviction", "--requirepass", "${REDIS_PASSWORD}"]
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" --no-auth-warning ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.15.3
+    restart: unless-stopped
+    environment:
+      discovery.type: single-node
+      xpack.security.enabled: "false"
+      ES_JAVA_OPTS: ${ES_JAVA_OPTS:--Xms512m -Xmx512m}
+    volumes:
+      - esdata:/usr/share/elasticsearch/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -s http://localhost:9200/_cluster/health | grep -qE '\"status\":\"(green|yellow)\"'"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+
+  # One-shot: apply database migrations, then make sure the Ethereal sender mailboxes exist.
+  migrate:
+    build: { context: ., dockerfile: deploy/Dockerfile.api }
+    restart: "no"
+    environment: *app-env
+    command: ["sh", "-c", "npx prisma migrate deploy && npx tsx prisma/seed.ts"]
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  api:
+    build: { context: ., dockerfile: deploy/Dockerfile.api }
+    restart: unless-stopped
+    environment: *app-env
+    volumes:
+      - uploads:/app/apps/api/uploads
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+      elasticsearch: { condition: service_healthy }
+
+  # Separate process on purpose: restart it alone, or add more with --scale worker=2.
+  worker:
+    build: { context: ., dockerfile: deploy/Dockerfile.api }
+    restart: unless-stopped
+    command: ["npx", "tsx", "src/worker.ts"]
+    environment: *app-env
+    volumes:
+      - uploads:/app/apps/api/uploads # attachments are read from the same files the API wrote
+    stop_grace_period: 40s # lets an in-flight send finish before the container is killed
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+      elasticsearch: { condition: service_healthy }
+
+  caddy:
+    build: { context: ., dockerfile: deploy/Dockerfile.web }
+    restart: unless-stopped
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - api
+
+volumes:
+  pgdata:
+  redisdata:
+  esdata:
+  uploads:
+  caddy_data:
+  caddy_config:
