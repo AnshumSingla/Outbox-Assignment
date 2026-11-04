@@ -37,6 +37,28 @@ Only ports 80 and 443 are published. HTTPS certificates are issued and renewed a
 
 The rest of this guide explains each step and how to operate the server.
 
+## Server size: measured memory
+
+Measured with the real production stack running idle (Docker Desktop on Windows, so treat as approximate; load adds more):
+
+| Container | Elasticsearch heap 512 MB (default) | Heap 256 MB |
+|---|---|---|
+| elasticsearch | 1012 MiB | 759 MiB |
+| api | 129 MiB | 129 MiB |
+| worker | 115 MiB | 115 MiB |
+| postgres | 38 MiB | 39 MiB |
+| caddy | 14 MiB | 14 MiB |
+| redis | 6 MiB | 5 MiB |
+| **stack total** | **about 1,310 MiB** | **about 1,060 MiB** |
+
+Add roughly 300 to 400 MiB for Docker itself and the operating system.
+
+| Server RAM | Verdict |
+|---|---|
+| **4 GB** | Comfortable. The default. |
+| **2 GB** | Works if you set `ES_JAVA_OPTS=-Xms256m -Xmx256m` and `WORKER_CONCURRENCY=3` in `.env.prod` and keep the 2 GB swap that `bootstrap.sh` creates. Memory was measured, not load-tested. |
+| **1 GB** | Not recommended. The stack alone needs more than the whole machine, so the kernel would swap constantly. Elasticsearch's heap getting swapped causes long pauses, which can make a worker miss its job-lock renewal; the stalled-job handler then marks that email FAILED ("interrupted"). Building the images on the server (`npm ci`, the Vite build) can also run out of memory, and burstable 1 GB VMs have very little sustained CPU. |
+
 ## 1. What you need
 
 | Need | Notes |
