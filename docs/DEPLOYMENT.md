@@ -12,6 +12,31 @@ Internet ──443──► Caddy ──► /api, /admin, /health ──► api 
 
 Only ports 80 and 443 are published. HTTPS certificates are issued and renewed automatically.
 
+## Quick start for outbox.anshumsingla.tech
+
+1. **Get a server.** Any Ubuntu 24.04 server with **4 GB RAM** and a public IP. Cheapest good option: a Hetzner Cloud 4 GB plan (roughly 4 to 6 EUR a month, check current pricing). If you have the GitHub Student Developer Pack, a DigitalOcean 4 GB droplet (Bangalore region) is covered by the $200 credit for most of a year. Choose Ubuntu 24.04, add your SSH key, and note the server's IP.
+2. **Point the subdomain at it.** In your domain registrar's DNS panel (your nameservers are the OrderBox ones, so it is the `.tech` registrar's *DNS Management* page) add one record:
+
+   | Type | Host | Points to | TTL |
+   |---|---|---|---|
+   | A | `outbox` | the server's IP | 300 (or the lowest allowed) |
+
+   Leave the existing root-domain records alone: your main site keeps working. Check with `nslookup outbox.anshumsingla.tech` until it shows the IP.
+3. **Set up the server.** SSH in, then:
+   ```bash
+   git clone https://github.com/AnshumSingla/Outbox-Assignment.git   # private repo: use a read-only token
+   cd Outbox-Assignment
+   sudo bash deploy/bootstrap.sh outbox.anshumsingla.tech
+   ```
+   It installs Docker, adds swap, enables a firewall (22, 80, 443), turns on security updates, creates `.env.prod` with fresh secrets, and warns you if DNS is not pointing at the server yet.
+4. **Fill in the credentials**: `nano .env.prod` and add `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `SLACK_CLIENT_ID`, `SLACK_CLIENT_SECRET`, and your login email in `ADMIN_EMAILS`.
+5. **Register the redirect URLs** (section 4 below):
+   - Google: origin `https://outbox.anshumsingla.tech`, redirect `https://outbox.anshumsingla.tech/api/auth/google/callback`, and add `anshumsingla.tech` under *Authorized domains*.
+   - Slack: redirect `https://outbox.anshumsingla.tech/api/integrations/slack/callback`.
+6. **Start it**: `docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --build`, then open `https://outbox.anshumsingla.tech`.
+
+The rest of this guide explains each step and how to operate the server.
+
 ## 1. What you need
 
 | Need | Notes |
@@ -25,7 +50,7 @@ Outbound access to the internet is required: Ethereal SMTP (port 587), `api.node
 ## 2. Prepare the server (once)
 
 1. Create an Ubuntu 24.04 server. Open the firewall for **22, 80 and 443** only.
-2. Point your domain's **A record** at the server's IP and wait until `ping your.domain` shows that IP.
+2. Point your domain's **A record** at the server's IP and wait until `ping outbox.anshumsingla.tech` shows that IP.
 3. SSH in and install Docker:
    ```bash
    curl -fsSL https://get.docker.com | sh
@@ -52,15 +77,15 @@ docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --build
 The first start takes a few minutes (it builds the images, applies the database migration and creates the Ethereal sender mailboxes). Then:
 
 ```bash
-curl https://your.domain/health        # {"ok":true}
+curl https://outbox.anshumsingla.tech/health        # {"ok":true}
 ```
 
-Open `https://your.domain` and you should see the login page.
+Open `https://outbox.anshumsingla.tech` and you should see the login page.
 
 ## 4. Register the redirect URLs (replaces the tunnel)
 
-- **Google Cloud Console**, your OAuth client: add the authorized JavaScript origin `https://your.domain` and the authorized redirect URI `https://your.domain/api/auth/google/callback`. If the consent screen asks for it, add your domain under *Authorized domains*. While the app is in Testing mode, add the Google accounts that will log in as test users, or publish the app.
-- **Slack app, OAuth & Permissions**: add the redirect URL `https://your.domain/api/integrations/slack/callback`.
+- **Google Cloud Console**, your OAuth client: add the authorized JavaScript origin `https://outbox.anshumsingla.tech` and the authorized redirect URI `https://outbox.anshumsingla.tech/api/auth/google/callback`. If the consent screen asks for it, add your domain under *Authorized domains*. While the app is in Testing mode, add the Google accounts that will log in as test users, or publish the app.
+- **Slack app, OAuth & Permissions**: add the redirect URL `https://outbox.anshumsingla.tech/api/integrations/slack/callback`.
 
 You no longer need cloudflared: the hosted site is the public callback.
 
@@ -96,7 +121,7 @@ Data lives in Docker volumes (`pgdata`, `redisdata`, `esdata`, `uploads`). `dc d
 | Browser shows a certificate error or Caddy logs `challenge failed` | The A record does not point at this server yet, or ports 80 and 443 are blocked by the firewall. |
 | `migrate` exits with an error | `dc logs migrate`. Usually a wrong or empty `POSTGRES_PASSWORD` that changed after the first run; run `dc down -v` once to start with a clean database. |
 | Elasticsearch never gets healthy | Too little memory. Use a 4 GB server, or lower `ES_JAVA_OPTS`. Search falls back to the database meanwhile. |
-| Google says `redirect_uri_mismatch` | The URI in the console is not exactly `https://your.domain/api/auth/google/callback`. |
+| Google says `redirect_uri_mismatch` | The URI in the console is not exactly `https://outbox.anshumsingla.tech/api/auth/google/callback`. |
 | Login works but you are sent back to the login page | `PUBLIC_URL` does not match the address you open in the browser. |
 | Emails stay "Sending" or fail | The server blocks outbound SMTP to Ethereal (port 587). Check `dc logs worker`. |
 
